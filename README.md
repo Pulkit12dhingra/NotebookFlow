@@ -1,4 +1,4 @@
-# View-Python — Notebook Workflow Visualiser
+# NotebookFlow — Jupyter Notebook Workflow Visualiser
 
 View-Python is an experimental web application for visualising Python notebook code as a directed acyclic graph (DAG). It parses notebook cells, infers dependencies from variable definitions and uses, and presents the resulting workflow in an interactive graph editor.
 
