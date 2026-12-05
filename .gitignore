@@ -8,3 +8,13 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Local development and generated artifacts
+.DS_Store
+backend.log
+*.log
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/

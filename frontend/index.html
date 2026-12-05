@@ -1,92 +1,57 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Notebook DAG Viewer</title>
-    <link rel="stylesheet" href="/static/styles.css" />
-    <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
-  </head>
-  <body>
-    <!-- Top Nav -->
-    <nav class="menubar">
-      <div class="menu">
-        <button class="menu-trigger">File</button>
-        <div class="menu-list">
-          <label class="menu-item">
-            <input type="file" id="file-input" accept=".ipynb" hidden />
-            <span id="menu-upload">Upload Notebook…</span>
-          </label>
-          <button class="menu-item" id="menu-new-ws">New Workspace</button>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Workflow Visualizer - Alteryx Style</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="header">
+        <h1>🔷 Workflow Visualizer</h1>
+        <p>Python Project as Alteryx Workflow</p>
+        
+        <div class="controls">
+            <div class="path-input-container">
+                <input 
+                    type="file" 
+                    id="directory-picker" 
+                    webkitdirectory 
+                    directory 
+                    style="display: none;"
+                    onchange="handleDirectorySelect(event)"
+                />
+                <button onclick="openDirectoryPicker()" class="load-btn">📁 Open Directory</button>
+                <span id="current-path" class="current-path"></span>
+            </div>
+            
+            <div class="zoom-controls">
+                <button onclick="resetView()" class="control-btn" title="Reset View">🔄</button>
+                <button onclick="zoomIn()" class="control-btn" title="Zoom In">➕</button>
+                <button onclick="zoomOut()" class="control-btn" title="Zoom Out">➖</button>
+                <span class="zoom-level" id="zoom-level">100%</span>
+            </div>
         </div>
-      </div>
-
-      <div class="menu">
-        <button class="menu-trigger">Edit</button>
-        <div class="menu-list">
-          <button class="menu-item" id="menu-add-node">Add Node</button>
-          <button class="menu-item" id="menu-del-node">Delete Selected Node</button>
-          <div class="menu-sep"></div>
-          <button class="menu-item" id="menu-add-conn">Add Connection</button>
-          <button class="menu-item" id="menu-del-conn">Delete Connection</button>
-        </div>
-      </div>
-
-      <div class="menu">
-        <button class="menu-trigger">Run</button>
-        <div class="menu-list">
-          <button class="menu-item" id="menu-run-cell">Run Selected Cell</button>
-          <button class="menu-item" id="menu-run-all">Run Entire Workflow</button>
-        </div>
-      </div>
-    </nav>
-
-    <header>
-      <h1>View-Python</h1>
-      <p>Helps to view the flow of code and make updations</p>
-    </header>
-
-    <main>
-      <div id="graph" class="workspace"></div>
-
-      <aside id="details">
-        <h2>Cell</h2>
-
-        <div class="muted" id="io-badges"></div>
-
-        <label for="editor" class="muted">Code (editable; not saved yet)</label>
-        <textarea id="editor" spellcheck="false" placeholder="Select a node to view/edit its code"></textarea>
-
-        <div class="button-row">
-          <button id="apply-btn" disabled>Apply Change</button>
-        </div>
-
-        <h3>Run Output</h3>
-        <pre id="run-output"><em>Use the Run menu or right-click the canvas for quick actions.</em></pre>
-      </aside>
-    </main>
-
-    <footer>
-      <small>Empty cells are ignored. Topology determines execution order; disconnected groups run in isolated environments.</small>
-    </footer>
-
-    <!-- Right-click context menu on the workspace plane -->
-    <div id="ctx" class="ctx hidden">
-      <div class="ctx-group">
-        <div class="ctx-title">Edit</div>
-        <button class="ctx-item" id="ctx-add-node">Add Node</button>
-        <button class="ctx-item" id="ctx-del-node">Delete Selected Node</button>
-        <button class="ctx-item" id="ctx-add-conn">Add Connection</button>
-        <button class="ctx-item" id="ctx-del-conn">Delete Connection</button>
-      </div>
-      <div class="ctx-sep"></div>
-      <div class="ctx-group">
-        <div class="ctx-title">Run</div>
-        <button class="ctx-item" id="ctx-run-cell">Run Selected Cell</button>
-        <button class="ctx-item" id="ctx-run-all">Run Entire Workflow</button>
-      </div>
     </div>
 
-    <script type="module" src="/static/app.js"></script>
-  </body>
+    <div class="container">
+        <div class="workflow-canvas-container" id="canvas-container">
+            <div class="workflow-canvas" id="workflow-canvas">
+                <div class="loading">Loading workflow...</div>
+            </div>
+        </div>
+
+        <div class="sidebar" id="sidebar">
+            <div class="sidebar-header">
+                <h2>Tool Details</h2>
+                <button class="close-btn" onclick="closeSidebar()">×</button>
+            </div>
+            <div class="sidebar-content" id="sidebar-content">
+                <p>Select a tool to view details</p>
+            </div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
 </html>

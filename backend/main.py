@@ -1,187 +1,170 @@
-from __future__ import annotations
-from fastapi import FastAPI, UploadFile, File
-from fastapi.responses import JSONResponse, FileResponse
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
-import nbformat as nbf
+"""FastAPI backend for visualizing Python project as Alteryx workflow."""
+
+from fastapi import FastAPI, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pathlib import Path
-from typing import List, Dict, Set
-import io, sys, traceback, ast
-from contextlib import redirect_stdout
+from typing import Dict, Any, Optional
 
-from .parser import build_graph  # still used for initial auto-graph from cells
+app = FastAPI(title="Workflow Visualizer")
 
-ROOT = Path(__file__).resolve().parents[1]
-FRONTEND = ROOT / "frontend"
-UPLOADS = ROOT / "uploads"
-UPLOADS.mkdir(exist_ok=True)
+# Enable CORS
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-app = FastAPI(title="Notebook DAG Viewer", version="0.3.0")
+# Default base directory
+DEFAULT_BASE_DIR = Path(__file__).parent.parent / "test_demo_project"
 
-# --------- Models ----------
-class GraphRequest(BaseModel):
-    cells: List[str]
 
-class RunRequest(BaseModel):
-    cells: List[str]
-
-class RunGraphRequest(BaseModel):
-    nodes: List[Dict]  # [{id, code, ...}]
-    edges: List[Dict]  # [{source, target}]
-
-# --------- Helpers ----------
-def _run_cell(code: str, env: dict) -> str:
-    """Execute one 'cell' in the shared env. Prints the last expression's repr (like Jupyter)."""
-    buf = io.StringIO()
+def extract_code_info(file_path: Path) -> Dict[str, Any]:
+    """Extract basic info from Python file."""
     try:
-        tree = ast.parse(code or "", mode="exec")
-        body = list(tree.body)
-        with redirect_stdout(buf):
-            if body and isinstance(body[-1], ast.Expr):
-                prefix = ast.Module(body=body[:-1], type_ignores=[])
-                exec(compile(prefix, "<cell>", "exec"), env, env)
-                value = eval(compile(ast.Expression(body[-1].value), "<cell>", "eval"), env, env)
-                if value is not None:
-                    print(repr(value))
-            else:
-                exec(compile(tree, "<cell>", "exec"), env, env)
-    except Exception:
-        buf.write(traceback.format_exc())
-        raise RuntimeError(buf.getvalue())
-    return buf.getvalue()
+        with open(file_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+        
+        return {
+            "lines": len(content.splitlines()),
+            "size": len(content)
+        }
+    except Exception as e:
+        return {
+            "lines": 0,
+            "size": 0,
+            "error": str(e)
+        }
 
-def _topo_sort(nodes: List[Dict], edges: List[Dict]):
-    """Return topo ordering per weakly-connected component.
-       - Ignores empty/whitespace-only nodes.
-       - Builds components; each component gets its own env.
-       - Returns: list of (component_nodes_in_order, component_edges)
-    """
-    # filter nodes (ignore empties)
-    node_map = {n["id"]: n for n in nodes if (n.get("code") or "").strip()}
-    ids = list(node_map.keys())
 
-    # Build adjacency and indegrees only for existing ids
-    adj: Dict[str, Set[str]] = {i: set() for i in ids}
-    indeg: Dict[str, int] = {i: 0 for i in ids}
-    for e in edges:
-        s, t = e.get("source"), e.get("target")
-        if s in node_map and t in node_map and s != t:
-            if t not in adj[s]:
-                adj[s].add(t)
-                indeg[t] += 1
+def scan_directory(base_path: Path, current_path: Path = None) -> Dict[str, Any]:
+    """Recursively scan directory and build workflow structure."""
+    if current_path is None:
+        current_path = base_path
+    
+    relative_path = current_path.relative_to(base_path)
+    
+    result = {
+        "name": current_path.name,
+        "path": str(relative_path),
+        "type": "workflow" if current_path == base_path else "container",
+        "tools": [],
+        "containers": []
+    }
+    
+    items = sorted(current_path.iterdir(), key=lambda x: (not x.is_dir(), x.name))
+    
+    for item in items:
+        if item.is_symlink():
+            continue
+        if item.name.startswith('.') or item.name == '__pycache__':
+            continue
+            
+        if item.is_file() and item.suffix == '.py':
+            code_info = extract_code_info(item)
+            tool = {
+                "name": item.name,
+                "path": str(item.relative_to(base_path)),
+                "type": "tool",
+                "code_info": code_info
+            }
+            result["tools"].append(tool)
+        
+        elif item.is_dir():
+            container = scan_directory(base_path, item)
+            result["containers"].append(container)
+    
+    return result
 
-    # Find weakly connected components (undirected)
-    undirected: Dict[str, Set[str]] = {i: set() for i in ids}
-    for s in ids:
-        for t in adj[s]:
-            undirected[s].add(t)
-            undirected[t].add(s)
 
-    seen = set()
-    components = []
-    for i in ids:
-        if i in seen: continue
-        # BFS to collect component
-        q = [i]; seen.add(i); comp = []
-        while q:
-            u = q.pop()
-            comp.append(u)
-            for v in undirected[u]:
-                if v not in seen:
-                    seen.add(v); q.append(v)
-        components.append(comp)
-
-    # Topo sort within each component (Kahn)
-    ordered_components = []
-    for comp in components:
-        indeg_local = {k: indeg[k] for k in comp}
-        adj_local = {k: {v for v in adj[k] if v in comp} for k in comp}
-        q = [k for k in comp if indeg_local[k] == 0]
-        order = []
-        while q:
-            u = q.pop(0)
-            order.append(u)
-            for v in adj_local[u]:
-                indeg_local[v] -= 1
-                if indeg_local[v] == 0:
-                    q.append(v)
-        # If cycle, remaining nodes will still have indegree>0; append them as-is to avoid deadlock.
-        remaining = [k for k in comp if k not in order]
-        order.extend(remaining)
-        comp_edges = [e for e in edges if e.get("source") in comp and e.get("target") in comp]
-        ordered_components.append((order, comp_edges))
-    return ordered_components, node_map
-
-# --------- Routes ----------
-@app.post("/api/graph")
-async def graph_from_cells(payload: GraphRequest):
-    graph = build_graph(payload.cells)
-    return JSONResponse(graph)
-
-@app.post("/api/upload")
-async def upload_notebook(nb: UploadFile = File(...)):
-    if not nb.filename.endswith(".ipynb"):
-        return JSONResponse({"error": "Please upload a .ipynb file"}, status_code=400)
-
-    data = await nb.read()
-    path = UPLOADS / nb.filename
-    path.write_bytes(data)
-
-    nbnode = nbf.reads(data.decode("utf-8"), as_version=4)
-    raw_cells = [c.get("source", "") for c in nbnode.get("cells", []) if c.get("cell_type") == "code"]
-    cells = [c for c in raw_cells if c and c.strip()]  # ignore empties
-
-    graph = build_graph(cells)  # auto infer to start; user can edit connections later in UI
-    return JSONResponse({"filename": nb.filename, "graph": graph})
-
-@app.post("/api/run")
-async def run_workflow(payload: RunRequest):
-    # legacy: run in given order with shared env
-    cells = [c for c in payload.cells if c and c.strip()]
-    env: dict = {}
-    logs = []
-    try:
-        for idx, code in enumerate(cells, start=1):
-            out = _run_cell(code, env)
-            logs.append({"cell": f"cell-{idx}", "stdout": out})
-    except RuntimeError as e:
-        return JSONResponse({"ok": False, "failed_cell": f"cell-{len(logs)+1}", "stdout": str(e), "logs": logs})
-    return JSONResponse({"ok": True, "logs": logs})
-
-@app.post("/api/run_graph")
-async def run_graph(payload: RunGraphRequest):
-    """Run all cells per graph dependencies:
-       - Each weakly-connected component runs in its own environment (standalone behavior).
-       - Within a component, respect topological order (incoming before outgoing).
-    """
-    ordered_components, node_map = _topo_sort(payload.nodes, payload.edges)
-    all_logs = []
-    comp_index = 0
-    for order, _comp_edges in ordered_components:
-        comp_index += 1
-        env: dict = {}
-        for nid in order:
-            code = node_map[nid].get("code") or ""
-            try:
-                out = _run_cell(code, env)
-            except RuntimeError as e:
-                return JSONResponse({
-                    "ok": False,
-                    "failed_node": nid,
-                    "component": comp_index,
-                    "stdout": str(e),
-                    "logs": all_logs
-                })
-            all_logs.append({"node": nid, "component": comp_index, "stdout": out})
-    return JSONResponse({"ok": True, "logs": all_logs})
-
-# ---- Static frontend ----
 @app.get("/")
-async def serve_index():
-    index = FRONTEND / "index.html"
-    return FileResponse(str(index))
+async def root():
+    """Root endpoint."""
+    return {"message": "Workflow Visualizer API", "default_base_dir": str(DEFAULT_BASE_DIR)}
 
-app.mount("/static", StaticFiles(directory=str(FRONTEND), html=False), name="static")
-print("Serving static from:", FRONTEND.resolve())
 
-# Run: uvicorn backend.main:app --reload
+@app.get("/api/workflow")
+async def get_workflow(path: Optional[str] = Query(None, description="Custom directory path to visualize")):
+    """Get the complete workflow structure."""
+    try:
+        # Use custom path if provided, otherwise use default
+        if path:
+            base_dir = Path(path).expanduser().resolve()
+        else:
+            base_dir = DEFAULT_BASE_DIR
+        
+        if not base_dir.exists():
+            return JSONResponse(
+                status_code=404,
+                content={"error": f"Directory not found: {base_dir}"}
+            )
+        
+        if not base_dir.is_dir():
+            return JSONResponse(
+                status_code=400,
+                content={"error": f"Path is not a directory: {base_dir}"}
+            )
+        
+        workflow = scan_directory(base_dir)
+        workflow["base_path"] = str(base_dir)
+        return workflow
+    except Exception as e:
+        return JSONResponse(
+            status_code=500,
+            content={"error": str(e)}
+        )
+
+
+@app.get("/api/file/{file_path:path}")
+async def get_file_content(file_path: str, base_path: Optional[str] = Query(None)):
+    """Get the content of a specific file."""
+    try:
+        # Use custom base path if provided
+        if base_path:
+            base_dir = Path(base_path).expanduser().resolve()
+        else:
+            base_dir = DEFAULT_BASE_DIR
+        
+        base_dir = base_dir.resolve()
+        requested_path = Path(file_path)
+        if requested_path.is_absolute():
+            return JSONResponse(
+                status_code=400,
+                content={"error": "File path must be relative to the selected project directory"}
+            )
+
+        full_path = (base_dir / requested_path).resolve()
+        try:
+            full_path.relative_to(base_dir)
+        except ValueError:
+            return JSONResponse(
+                status_code=403,
+                content={"error": "Access outside the selected project directory is not allowed"}
+            )
+
+        if not full_path.exists() or not full_path.is_file():
+            return JSONResponse(
+                status_code=404,
+                content={"error": "File not found"}
+            )
+        
+        with open(full_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+        
+        return {
+            "path": file_path,
+            "content": content,
+            "code_info": extract_code_info(full_path)
+        }
+    except Exception as e:
+        return JSONResponse(
+            status_code=500,
+            content={"error": str(e)}
+        )
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="127.0.0.1", port=8000)
